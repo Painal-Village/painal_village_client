@@ -48,7 +48,6 @@ export const API_ENDPOINTS = {
 
   // Auth
   authLogin: `${API_BASE_URL}/auth/login`,
-  authSignup: `${API_BASE_URL}/auth/signup`,
 
   // Community Reports & Child Requests
   reportMemberDetails: `${API_BASE_URL}/members/reports`,
