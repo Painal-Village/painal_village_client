@@ -38,6 +38,7 @@ export default function FamiliesScreen() {
   const {
     data: allFamilies,
     loading,
+    refreshing,
     loadingMore,
     loadMore,
     totalElements,
@@ -219,6 +220,8 @@ export default function FamiliesScreen() {
         ListFooterComponent={renderFooter}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshing={refreshing}
+        onRefresh={refresh}
         onEndReached={loadMore}
         onEndReachedThreshold={0.5}
         initialNumToRender={10}

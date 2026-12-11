@@ -30,7 +30,8 @@ export default function Avatar({ url, fallbackSeed, style, ...props }: AvatarPro
   let sourceUrl = (url && !error) ? url : fallbackUrl;
   
   if (cacheBuster && sourceUrl !== fallbackUrl) {
-    sourceUrl = `${sourceUrl}?t=${cacheBuster}`;
+    const separator = sourceUrl.includes('?') ? '&' : '?';
+    sourceUrl = `${sourceUrl}${separator}t=${cacheBuster}`;
   }
 
   return (

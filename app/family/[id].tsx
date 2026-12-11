@@ -53,6 +53,7 @@ export default function FamilyDetailScreen() {
   const {
     data: allFamilies,
     loading,
+    refreshing,
     loadingMore,
     loadMore,
     totalElements,
@@ -435,6 +436,8 @@ export default function FamilyDetailScreen() {
         ListFooterComponent={isAll ? renderFooter : null}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshing={isAll ? refreshing : false}
+        onRefresh={isAll ? refresh : undefined}
         onEndReached={isAll ? loadMore : undefined}
         onEndReachedThreshold={0.5}
       />

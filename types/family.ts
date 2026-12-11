@@ -26,5 +26,38 @@ export interface PrimaryFamilyDTO {
   birthYear: string;
   profilePhoto: string | null;
   hasChildren: boolean;
-  lastUpdated: string;
+  lastUpdated: string | null;
+}
+
+export interface PageResponse<T> {
+  content: T[];
+  last: boolean;
+  first: boolean;
+  totalElements: number;
+  totalPages: number;
+  number: number;
+  size: number;
+}
+
+export interface MemberUpdatePayload {
+  name: string;
+  hindiName: string;
+  birthYear?: string;
+}
+
+export interface MemberReportPayload {
+  memberId: number;
+  incorrectEnglishName: boolean;
+  correctEnglishName: string | null;
+  incorrectHindiName: boolean;
+  correctHindiName: string | null;
+  incorrectDob: boolean;
+  correctDob: string | null;
+  incorrectProfilePhoto: boolean;
+}
+
+export interface ChildRequestPayload {
+  memberId: number;
+  childName: string;
+  childDob: string;
 }

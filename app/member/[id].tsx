@@ -14,7 +14,6 @@ import {
   Platform,
   DeviceEventEmitter,
 } from "react-native";
-import { Image } from "expo-image";
 import Avatar from "../../components/common/Avatar";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -30,45 +29,51 @@ import { useRecentProfiles } from "../../hooks/useRecentProfiles";
 import MemberDetailSkeleton from "../../components/skeletons/MemberDetailSkeleton";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
+import { Image } from "expo-image";
 import { File } from "expo-file-system/next";
 import { supabase } from "../../lib/supabase";
-import { API_ENDPOINTS } from "../../constants/api";
+import { familyService } from "../../services/familyService";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
-
-const PLACEHOLDER_AVATAR = (id: number) =>
-  `https://api.dicebear.com/7.x/thumbs/png?seed=${id}&backgroundColor=dbeafe&size=200`;
 
 export default function MemberDetailScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isLoggedIn } = useAuth();
   const memberId = Number(id);
 
   const { member, parent, children, siblings, loading, error, refetch } =
     useMemberDetail(memberId);
-  const { addRecentProfile } = useRecentProfiles();
+  const { addRecentProfile, removeRecentProfile } = useRecentProfiles();
 
   const [localAvatar, setLocalAvatar] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [isFullScreen, setIsFullScreen] = React.useState(false);
 
-  // Edit Details State
+  // Edit Details State (Admin)
   const [isEditModalVisible, setIsEditModalVisible] = React.useState(false);
   const [isSavingDetails, setIsSavingDetails] = React.useState(false);
   const [editName, setEditName] = React.useState("");
   const [editHindiName, setEditHindiName] = React.useState("");
   const [editBirthYear, setEditBirthYear] = React.useState("");
 
-  // Add Child State
-  const [isAddChildModalVisible, setIsAddChildModalVisible] =
+  // Add Child State (Admin direct creation)
+  const [isAdminAddChildModalVisible, setIsAdminAddChildModalVisible] =
     React.useState(false);
   const [isAddingChild, setIsAddingChild] = React.useState(false);
   const [newChildName, setNewChildName] = React.useState("");
   const [newChildHindiName, setNewChildHindiName] = React.useState("");
   const [newChildBirthYear, setNewChildBirthYear] = React.useState("");
 
-  // Delete State
+  // Request Add Child State (Community user request)
+  const [isRequestChildModalVisible, setIsRequestChildModalVisible] =
+    React.useState(false);
+  const [isSubmittingChildRequest, setIsSubmittingChildRequest] =
+    React.useState(false);
+  const [requestChildName, setRequestChildName] = React.useState("");
+  const [requestChildDob, setRequestChildDob] = React.useState("");
+
+  // Delete State (Admin)
   const [isDeletingMember, setIsDeletingMember] = React.useState(false);
 
   // Action Sheet & Report State
@@ -90,9 +95,26 @@ export default function MemberDetailScreen() {
       addRecentProfile(member);
       setEditName(member.name || "");
       setEditHindiName(member.hindiName || "");
-      setEditBirthYear(member.birthYear || "");
+      setEditBirthYear(
+        member.birthYear && member.birthYear !== "Unavailable"
+          ? member.birthYear
+          : "",
+      );
     }
-  }, [member]);
+  }, [member, addRecentProfile]);
+
+  const openEditModal = () => {
+    if (member) {
+      setEditName(member.name || "");
+      setEditHindiName(member.hindiName || "");
+      setEditBirthYear(
+        member.birthYear && member.birthYear !== "Unavailable"
+          ? member.birthYear
+          : "",
+      );
+    }
+    setIsEditModalVisible(true);
+  };
 
   if (loading) {
     return <MemberDetailSkeleton onBack={() => router.back()} />;
@@ -111,16 +133,25 @@ export default function MemberDetailScreen() {
         </View>
         <View style={styles.centerWrap}>
           <Text style={styles.emptyEmoji}>😔</Text>
-          <Text style={styles.emptyTitle}>Member not found</Text>
+          <Text style={styles.emptyTitle}>
+            {error?.message === "Timeout Error"
+              ? "Connection timed out"
+              : "Member not found"}
+          </Text>
           <HindiLabel style={styles.emptyHindi}>सदस्य नहीं मिला</HindiLabel>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={refetch}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="reload" size={16} color={Colors.white} />
+            <Text style={styles.retryBtnText}>Try Again</Text>
+          </TouchableOpacity>
         </View>
       </SafeAreaView>
     );
   }
 
-  // Backend now returns full URLs; only fallback to placeholder if null
-  const avatarUrl =
-    localAvatar || member.profilePhoto || PLACEHOLDER_AVATAR(member.id);
   const hasChildren = children.length > 0;
   const hasParent = parent !== null;
   const hasSiblings = siblings.length > 0;
@@ -152,7 +183,6 @@ export default function MemberDetailScreen() {
         setUploading(true);
         const asset = result.assets[0];
 
-        // Compress and resize image
         const manipResult = await ImageManipulator.manipulateAsync(
           asset.uri,
           [{ resize: { width: 256 } }],
@@ -160,12 +190,9 @@ export default function MemberDetailScreen() {
         );
 
         const fileName = `members/${memberId}.webp`;
-
-        // Use expo-file-system v19 File class (implements Blob natively)
         const file = new File(manipResult.uri);
         const arrayBuffer = await file.arrayBuffer();
 
-        // Try update first (replaces existing file), fallback to upload for new files
         let uploadError;
         const { error: updateError } = await supabase.storage
           .from("painal_village")
@@ -175,7 +202,6 @@ export default function MemberDetailScreen() {
           });
 
         if (updateError) {
-          // File doesn't exist yet — do a fresh upload
           const { error: createError } = await supabase.storage
             .from("painal_village")
             .upload(fileName, arrayBuffer, {
@@ -189,28 +215,20 @@ export default function MemberDetailScreen() {
           throw uploadError;
         }
 
-        // Save path to PostgreSQL via Spring Boot
-        // const apiResponse = await fetch(
-        //   API_ENDPOINTS.primaryFamilyAvatar(memberId),
-        //   {
-        //     method: "PATCH",
-        //     headers: { "Content-Type": "application/json" },
-        //     body: JSON.stringify({ avatarPath: fileName }),
-        //   },
-        // );
+        const updatedMember = await familyService.updateMemberAvatar(
+          memberId,
+          fileName,
+        );
 
-        // if (!apiResponse.ok) {
-        //   throw new Error("Failed to save avatar path to database");
-        // }
-
-        // Clear the image cache
         await Image.clearMemoryCache();
         await Image.clearDiskCache();
 
-        // Emit global event to trigger all Avatar components to bust their URL caches
-        DeviceEventEmitter.emit('avatarUpdated', memberId);
+        setLocalAvatar(updatedMember.profilePhoto || manipResult.uri);
+        DeviceEventEmitter.emit("avatarUpdated", memberId);
+        DeviceEventEmitter.emit("membersUpdated");
+        await refetch();
 
-        Alert.alert("Success", "Avatar updated successfully!");
+        Alert.alert("Success", "Profile photo updated successfully!");
       }
     } catch (err: any) {
       console.error(err);
@@ -221,95 +239,117 @@ export default function MemberDetailScreen() {
   };
 
   const handleSaveDetails = async () => {
-    Alert.alert("Static Data", "Cannot save details in static mode.");
-    /*
     if (!editName.trim() || !editHindiName.trim()) {
-      Alert.alert("Validation Error", "Name and Hindi Name are required.");
+      Alert.alert(
+        "Validation Error",
+        "English Name and Hindi Name are required.",
+      );
       return;
     }
 
     try {
       setIsSavingDetails(true);
-      const apiResponse = await fetch(
-        API_ENDPOINTS.primaryFamilyDetails(memberId),
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: editName.trim(),
-            hindiName: editHindiName.trim(),
-            birthYear: editBirthYear.trim(),
-          }),
-        },
-      );
-
-      if (!apiResponse.ok) {
-        throw new Error("Failed to save member details");
-      }
+      await familyService.updateMemberDetails(memberId, {
+        name: editName.trim(),
+        hindiName: editHindiName.trim(),
+        birthYear: editBirthYear.trim() || "Unavailable",
+      });
 
       setIsEditModalVisible(false);
+      DeviceEventEmitter.emit("membersUpdated");
       await refetch();
       Alert.alert("Success", "Member details updated successfully!");
     } catch (err: any) {
       console.error(err);
-      Alert.alert("Error", err.message || "Failed to update details");
+      Alert.alert("Error", err.message || "Failed to update member details");
     } finally {
       setIsSavingDetails(false);
     }
-    */
   };
 
-  const handleAddChild = async () => {
-    if (!newChildName.trim() || !newChildBirthYear.trim()) {
-      Alert.alert("Validation Error", "Name and Date of Birth are required.");
+  const handleAdminAddChild = async () => {
+    if (!newChildName.trim() || !newChildHindiName.trim()) {
+      Alert.alert(
+        "Validation Error",
+        "Child's English Name and Hindi Name are required.",
+      );
       return;
     }
 
     try {
       setIsAddingChild(true);
-      const apiResponse = await fetch(API_ENDPOINTS.requestAddChild, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberId,
-          childName: newChildName.trim(),
-          childDob: newChildBirthYear.trim(),
-        }),
+      const createdChild = await familyService.addChildToMember(memberId, {
+        name: newChildName.trim(),
+        hindiName: newChildHindiName.trim(),
+        birthYear: newChildBirthYear.trim() || "Unavailable",
       });
 
-      if (!apiResponse.ok) {
-        throw new Error("Failed to submit request");
-      }
-
-      setIsAddChildModalVisible(false);
-      // Reset form
+      setIsAdminAddChildModalVisible(false);
       setNewChildName("");
+      setNewChildHindiName("");
       setNewChildBirthYear("");
+
+      DeviceEventEmitter.emit("membersUpdated");
+      await refetch();
+
+      Alert.alert(
+        "Child Added",
+        `${toTitleCase(createdChild.name)} has been added to ${toTitleCase(member.name)}'s family.`,
+        [
+          { text: "Stay Here", style: "cancel" },
+          {
+            text: "View Profile",
+            onPress: () => navigateToMember(createdChild.id),
+          },
+        ],
+      );
+    } catch (err: any) {
+      console.error(err);
+      Alert.alert("Error", err.message || "Failed to add child");
+    } finally {
+      setIsAddingChild(false);
+    }
+  };
+
+  const handleRequestAddChild = async () => {
+    if (!requestChildName.trim() || !requestChildDob.trim()) {
+      Alert.alert("Validation Error", "Name and Date of Birth are required.");
+      return;
+    }
+
+    try {
+      setIsSubmittingChildRequest(true);
+      await familyService.submitChildRequest({
+        memberId,
+        childName: requestChildName.trim(),
+        childDob: requestChildDob.trim(),
+      });
+
+      setIsRequestChildModalVisible(false);
+      setRequestChildName("");
+      setRequestChildDob("");
 
       Alert.alert("Success", "Child request submitted successfully!");
     } catch (err: any) {
       console.error(err);
       Alert.alert("Error", err.message || "Failed to submit request");
     } finally {
-      setIsAddingChild(false);
+      setIsSubmittingChildRequest(false);
     }
   };
 
-  const handleDeleteMember = async () => {
-    Alert.alert("Static Data", "Cannot delete member in static mode.");
-    /*
-    // 1. Fast-fail validation: Do not allow deletion if the member has children.
+  const handleDeleteMember = () => {
     if (children && children.length > 0) {
       Alert.alert(
         "Delete Not Possible",
-        "This member has children. You cannot delete a member who has children."
+        "This member has children. Remove or reassign their children before deleting this member.",
       );
       return;
     }
 
     Alert.alert(
       "Confirm Delete",
-      "Are you sure you want to delete this member? This action cannot be undone.",
+      `Are you sure you want to delete ${toTitleCase(member.name)}? This action cannot be undone.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -318,18 +358,15 @@ export default function MemberDetailScreen() {
           onPress: async () => {
             try {
               setIsDeletingMember(true);
-              const response = await fetch(
-                API_ENDPOINTS.deletePrimaryFamilyMember(memberId),
-                { method: "DELETE" }
-              );
+              await familyService.deleteMember(memberId);
+              await removeRecentProfile(memberId);
+              DeviceEventEmitter.emit("membersUpdated", {
+                deletedId: memberId,
+              });
 
-              if (!response.ok) {
-                const errorText = await response.text();
-                throw new Error(errorText || "Failed to delete member");
-              }
-
-              Alert.alert("Success", "Member deleted successfully");
-              router.back();
+              Alert.alert("Deleted", "Member deleted successfully.", [
+                { text: "OK", onPress: () => router.back() },
+              ]);
             } catch (err: any) {
               console.error("Failed to delete member", err);
               Alert.alert("Error", err.message || "Failed to delete member");
@@ -337,20 +374,27 @@ export default function MemberDetailScreen() {
             }
           },
         },
-      ]
+      ],
     );
-    */
   };
 
   const handleSubmitReport = async () => {
-    if (!reportEnglishName && !reportHindiName && !reportDob && !reportProfilePhoto) {
-      Alert.alert("Error", "Please select at least one incorrect detail to report.");
+    if (
+      !reportEnglishName &&
+      !reportHindiName &&
+      !reportDob &&
+      !reportProfilePhoto
+    ) {
+      Alert.alert(
+        "Error",
+        "Please select at least one incorrect detail to report.",
+      );
       return;
     }
 
     try {
       setIsSubmittingReport(true);
-      const payload = {
+      await familyService.submitMemberReport({
         memberId,
         incorrectEnglishName: reportEnglishName,
         correctEnglishName: reportEnglishName ? correctEnglishName.trim() : null,
@@ -359,22 +403,11 @@ export default function MemberDetailScreen() {
         incorrectDob: reportDob,
         correctDob: reportDob ? correctDob.trim() : null,
         incorrectProfilePhoto: reportProfilePhoto,
-      };
-
-      const apiResponse = await fetch(API_ENDPOINTS.reportMemberDetails, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
       });
-
-      if (!apiResponse.ok) {
-        throw new Error("Failed to submit report");
-      }
 
       Alert.alert("Success", "Your report has been submitted successfully!");
       setIsReportModalVisible(false);
 
-      // Reset form
       setReportEnglishName(false);
       setCorrectEnglishName("");
       setReportHindiName(false);
@@ -382,7 +415,6 @@ export default function MemberDetailScreen() {
       setReportDob(false);
       setCorrectDob("");
       setReportProfilePhoto(false);
-
     } catch (err: any) {
       console.error(err);
       Alert.alert("Error", err.message || "Failed to submit report");
@@ -403,16 +435,18 @@ export default function MemberDetailScreen() {
         onPress={() => navigateToMember(person.id)}
         activeOpacity={0.7}
       >
-        <Avatar url={person.profilePhoto} fallbackSeed={person.id} style={styles.relationAvatar} />
+        <Avatar
+          url={person.profilePhoto}
+          fallbackSeed={person.id}
+          style={styles.relationAvatar}
+        />
         <View style={styles.relationInfo}>
-
           <Text style={styles.relationName} numberOfLines={1}>
-            {person.name}
+            {toTitleCase(person.name)}
           </Text>
           <HindiLabel style={styles.relationHindiName} numberOfLines={1}>
             {person.hindiName}
           </HindiLabel>
-
         </View>
         <View style={styles.relationBadge}>
           <Text style={styles.relationBadgeText}>{relation}</Text>
@@ -427,7 +461,7 @@ export default function MemberDetailScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Header with avatar */}
+      {/* Header */}
       <View style={styles.headerWrap}>
         <SafeAreaView edges={["top"]} style={styles.headerSafe}>
           <TouchableOpacity
@@ -444,8 +478,13 @@ export default function MemberDetailScreen() {
             <TouchableOpacity
               onPress={() => setIsActionSheetVisible(true)}
               style={styles.headerIconBtn}
+              accessibilityLabel="Member actions"
             >
-              <Ionicons name="ellipsis-vertical" size={20} color={Colors.white} />
+              <Ionicons
+                name="ellipsis-vertical"
+                size={20}
+                color={Colors.white}
+              />
             </TouchableOpacity>
           </View>
         </SafeAreaView>
@@ -458,15 +497,16 @@ export default function MemberDetailScreen() {
         {/* Profile Card */}
         <View style={styles.profileCardWrap}>
           <View style={styles.profileCard}>
-            {/* Edit Details Button */}
-            {/* {isAdmin && (
+            {isAdmin && (
               <TouchableOpacity
-                onPress={() => setIsEditModalVisible(true)}
+                onPress={openEditModal}
                 style={styles.editDetailsBtn}
+                accessibilityLabel="Edit member details"
+                activeOpacity={0.7}
               >
-                <Ionicons name="pencil" size={18} color={Colors.textMuted} />
+                <Ionicons name="pencil" size={17} color={Colors.primary} />
               </TouchableOpacity>
-            )} */}
+            )}
 
             <View style={styles.avatarSection}>
               <View style={styles.avatarRing}>
@@ -491,6 +531,7 @@ export default function MemberDetailScreen() {
                   style={styles.editAvatarBtn}
                   onPress={handleEditAvatar}
                   disabled={uploading}
+                  accessibilityLabel="Change profile photo"
                 >
                   <Ionicons name="camera" size={16} color={Colors.white} />
                 </TouchableOpacity>
@@ -513,6 +554,48 @@ export default function MemberDetailScreen() {
                 {formatBirthDate(member.birthYear)}
               </Text>
             </View>
+
+            {/* Admin Quick Actions */}
+            {isAdmin && (
+              <View style={styles.adminActionRow}>
+                <TouchableOpacity
+                  style={styles.adminEditPill}
+                  onPress={openEditModal}
+                  activeOpacity={0.75}
+                >
+                  <Ionicons
+                    name="create-outline"
+                    size={16}
+                    color={Colors.primary}
+                  />
+                  <Text style={styles.adminEditPillText}>Edit Data</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.adminDeletePill,
+                    (isDeletingMember || hasChildren) &&
+                      styles.adminDeletePillMuted,
+                  ]}
+                  onPress={handleDeleteMember}
+                  disabled={isDeletingMember}
+                  activeOpacity={0.75}
+                >
+                  {isDeletingMember ? (
+                    <ActivityIndicator size="small" color={Colors.danger} />
+                  ) : (
+                    <>
+                      <Ionicons
+                        name="trash-outline"
+                        size={16}
+                        color={Colors.danger}
+                      />
+                      <Text style={styles.adminDeletePillText}>Delete</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
 
@@ -535,12 +618,30 @@ export default function MemberDetailScreen() {
 
         {/* Children Section */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <Ionicons name="people-outline" size={18} color={Colors.primary} />
-            <Text style={styles.sectionTitle}>
-              Children {hasChildren ? `(${children.length})` : ""}
-            </Text>
-            <HindiLabel style={styles.sectionHindiTitle}>संतान</HindiLabel>
+          <View style={styles.sectionHeaderRow}>
+            <View style={styles.sectionHeader}>
+              <Ionicons name="people-outline" size={18} color={Colors.primary} />
+              <Text style={styles.sectionTitle}>
+                Children {hasChildren ? `(${children.length})` : ""}
+              </Text>
+              <HindiLabel style={styles.sectionHindiTitle}>संतान</HindiLabel>
+            </View>
+
+            {isAdmin && (
+              <TouchableOpacity
+                style={styles.addChildHeaderBtn}
+                onPress={() => setIsAdminAddChildModalVisible(true)}
+                activeOpacity={0.75}
+                accessibilityLabel="Add child to member"
+              >
+                <Ionicons
+                  name="person-add-outline"
+                  size={14}
+                  color={Colors.primaryDark}
+                />
+                <Text style={styles.addChildHeaderBtnText}>Add Child</Text>
+              </TouchableOpacity>
+            )}
           </View>
           <View style={styles.sectionDivider} />
           {hasChildren ? (
@@ -610,7 +711,7 @@ export default function MemberDetailScreen() {
         </View>
       </Modal>
 
-      {/* Edit Details Modal */}
+      {/* Edit Details Modal (Admin) */}
       <Modal
         visible={isEditModalVisible}
         transparent={true}
@@ -628,7 +729,12 @@ export default function MemberDetailScreen() {
             style={styles.bottomSheetContainer}
           >
             <View style={styles.bottomSheetHeader}>
-              <Text style={styles.bottomSheetTitle}>Edit Details</Text>
+              <View>
+                <Text style={styles.bottomSheetTitle}>Edit Member Details</Text>
+                <HindiLabel style={styles.bottomSheetSubtitle}>
+                  सदस्य की जानकारी संपादित करें
+                </HindiLabel>
+              </View>
               <TouchableOpacity onPress={() => setIsEditModalVisible(false)}>
                 <Ionicons
                   name="close-circle"
@@ -638,9 +744,12 @@ export default function MemberDetailScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.bottomSheetContent}>
+            <ScrollView
+              contentContainerStyle={styles.bottomSheetContent}
+              keyboardShouldPersistTaps="handled"
+            >
               <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>English Name</Text>
+                <Text style={styles.inputLabel}>English Name *</Text>
                 <TextInput
                   style={styles.input}
                   value={editName}
@@ -651,26 +760,26 @@ export default function MemberDetailScreen() {
               </View>
 
               <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Hindi Name</Text>
+                <Text style={styles.inputLabel}>Hindi Name *</Text>
                 <TextInput
                   style={styles.input}
                   value={editHindiName}
                   onChangeText={setEditHindiName}
-                  placeholder="Enter hindi name"
+                  placeholder="हिंदी में नाम दर्ज करें"
                   placeholderTextColor={Colors.textLight}
                 />
               </View>
 
               <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Date of Birth</Text>
+                <Text style={styles.inputLabel}>Birth Year / Date of Birth</Text>
                 <TextInput
                   style={styles.input}
                   value={editBirthYear}
                   onChangeText={setEditBirthYear}
-                  placeholder="e.g. 15/08/1995"
+                  placeholder="e.g. 1995 or 15/08/1995"
                   keyboardType="default"
                   placeholderTextColor={Colors.textLight}
-                  maxLength={10}
+                  maxLength={15}
                 />
               </View>
 
@@ -690,27 +799,34 @@ export default function MemberDetailScreen() {
         </View>
       </Modal>
 
-      {/* Add Child Modal */}
+      {/* Add Child Modal (Admin Direct Creation) */}
       <Modal
-        visible={isAddChildModalVisible}
+        visible={isAdminAddChildModalVisible}
         transparent={true}
         animationType="slide"
-        onRequestClose={() => setIsAddChildModalVisible(false)}
+        onRequestClose={() => setIsAdminAddChildModalVisible(false)}
       >
         <View style={styles.bottomSheetOverlay}>
           <TouchableOpacity
             style={styles.bottomSheetBackdrop}
             activeOpacity={1}
-            onPress={() => setIsAddChildModalVisible(false)}
+            onPress={() => setIsAdminAddChildModalVisible(false)}
           />
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : undefined}
             style={styles.bottomSheetContainer}
           >
             <View style={styles.bottomSheetHeader}>
-              <Text style={styles.bottomSheetTitle} numberOfLines={2}>Request to add a child for {toTitleCase(member.name)}</Text>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={styles.bottomSheetTitle} numberOfLines={2}>
+                  Add Child to {toTitleCase(member.name)}
+                </Text>
+                <HindiLabel style={styles.bottomSheetSubtitle}>
+                  परिवार में नया सदस्य जोड़ें
+                </HindiLabel>
+              </View>
               <TouchableOpacity
-                onPress={() => setIsAddChildModalVisible(false)}
+                onPress={() => setIsAdminAddChildModalVisible(false)}
               >
                 <Ionicons
                   name="close-circle"
@@ -720,13 +836,103 @@ export default function MemberDetailScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.bottomSheetContent}>
+            <ScrollView
+              contentContainerStyle={styles.bottomSheetContent}
+              keyboardShouldPersistTaps="handled"
+            >
               <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Child's Name</Text>
+                <Text style={styles.inputLabel}>Child&apos;s English Name *</Text>
                 <TextInput
                   style={styles.input}
                   value={newChildName}
                   onChangeText={setNewChildName}
+                  placeholder="Enter full name"
+                  placeholderTextColor={Colors.textLight}
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>Child&apos;s Hindi Name *</Text>
+                <TextInput
+                  style={styles.input}
+                  value={newChildHindiName}
+                  onChangeText={setNewChildHindiName}
+                  placeholder="हिंदी में नाम दर्ज करें"
+                  placeholderTextColor={Colors.textLight}
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>Birth Year / Date of Birth</Text>
+                <TextInput
+                  style={styles.input}
+                  value={newChildBirthYear}
+                  onChangeText={setNewChildBirthYear}
+                  placeholder="e.g. 2012 or 15/08/2012 (optional)"
+                  keyboardType="default"
+                  placeholderTextColor={Colors.textLight}
+                  maxLength={15}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={styles.saveBtn}
+                onPress={handleAdminAddChild}
+                disabled={isAddingChild}
+              >
+                {isAddingChild ? (
+                  <ActivityIndicator color={Colors.white} />
+                ) : (
+                  <Text style={styles.saveBtnText}>Add Child</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
+
+      {/* Request Add Child Modal (Community Users) */}
+      <Modal
+        visible={isRequestChildModalVisible}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setIsRequestChildModalVisible(false)}
+      >
+        <View style={styles.bottomSheetOverlay}>
+          <TouchableOpacity
+            style={styles.bottomSheetBackdrop}
+            activeOpacity={1}
+            onPress={() => setIsRequestChildModalVisible(false)}
+          />
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            style={styles.bottomSheetContainer}
+          >
+            <View style={styles.bottomSheetHeader}>
+              <Text style={styles.bottomSheetTitle} numberOfLines={2}>
+                Request to add a child for {toTitleCase(member.name)}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setIsRequestChildModalVisible(false)}
+              >
+                <Ionicons
+                  name="close-circle"
+                  size={28}
+                  color={Colors.textMuted}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={styles.bottomSheetContent}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>Child&apos;s Name</Text>
+                <TextInput
+                  style={styles.input}
+                  value={requestChildName}
+                  onChangeText={setRequestChildName}
                   placeholder="Enter name"
                   placeholderTextColor={Colors.textLight}
                 />
@@ -736,21 +942,21 @@ export default function MemberDetailScreen() {
                 <Text style={styles.inputLabel}>Date of Birth</Text>
                 <TextInput
                   style={styles.input}
-                  value={newChildBirthYear}
-                  onChangeText={setNewChildBirthYear}
+                  value={requestChildDob}
+                  onChangeText={setRequestChildDob}
                   placeholder="e.g. 15/08/2010"
                   keyboardType="default"
                   placeholderTextColor={Colors.textLight}
-                  maxLength={10}
+                  maxLength={15}
                 />
               </View>
 
               <TouchableOpacity
                 style={styles.saveBtn}
-                onPress={handleAddChild}
-                disabled={isAddingChild}
+                onPress={handleRequestAddChild}
+                disabled={isSubmittingChildRequest}
               >
-                {isAddingChild ? (
+                {isSubmittingChildRequest ? (
                   <ActivityIndicator color={Colors.white} />
                 ) : (
                   <Text style={styles.saveBtnText}>Submit Request</Text>
@@ -775,6 +981,71 @@ export default function MemberDetailScreen() {
         >
           <View style={styles.actionSheetContainer}>
             <View style={styles.actionSheetIndicator} />
+
+            {isAdmin && (
+              <>
+                <TouchableOpacity
+                  style={styles.actionSheetOption}
+                  onPress={() => {
+                    setIsActionSheetVisible(false);
+                    openEditModal();
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.iconCircle}>
+                    <Ionicons
+                      name="create-outline"
+                      size={20}
+                      color={Colors.primary}
+                    />
+                  </View>
+                  <Text style={styles.actionSheetText}>
+                    Edit {toTitleCase(member.name)} Details
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.actionSheetOption}
+                  onPress={() => {
+                    setIsActionSheetVisible(false);
+                    setIsAdminAddChildModalVisible(true);
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.iconCircle}>
+                    <Ionicons
+                      name="person-add-outline"
+                      size={20}
+                      color={Colors.primary}
+                    />
+                  </View>
+                  <Text style={styles.actionSheetText}>
+                    Add Child to {toTitleCase(member.name)}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.actionSheetOption}
+                  onPress={() => {
+                    setIsActionSheetVisible(false);
+                    handleDeleteMember();
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.iconCircleDanger}>
+                    <Ionicons
+                      name="trash-outline"
+                      size={20}
+                      color={Colors.danger}
+                    />
+                  </View>
+                  <Text style={styles.actionSheetTextDanger}>
+                    Delete {toTitleCase(member.name)}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
+
             <TouchableOpacity
               style={styles.actionSheetOption}
               onPress={() => {
@@ -784,24 +1055,60 @@ export default function MemberDetailScreen() {
               activeOpacity={0.7}
             >
               <View style={styles.iconCircle}>
-                <Ionicons name="warning-outline" size={20} color={Colors.primary} />
+                <Ionicons
+                  name="warning-outline"
+                  size={20}
+                  color={Colors.primary}
+                />
               </View>
-              <Text style={styles.actionSheetText}>Report Incorrect {toTitleCase(member.name)} Details</Text>
+              <Text style={styles.actionSheetText}>
+                Report Incorrect {toTitleCase(member.name)} Details
+              </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.actionSheetOption}
-              onPress={() => {
-                setIsActionSheetVisible(false);
-                setIsAddChildModalVisible(true);
-              }}
-              activeOpacity={0.7}
-            >
-              <View style={styles.iconCircle}>
-                <Ionicons name="person-add-outline" size={20} color={Colors.primary} />
-              </View>
-              <Text style={styles.actionSheetText}>Request to Add Child of {toTitleCase(member.name)}</Text>
-            </TouchableOpacity>
+            {!isAdmin && (
+              <TouchableOpacity
+                style={styles.actionSheetOption}
+                onPress={() => {
+                  setIsActionSheetVisible(false);
+                  setIsRequestChildModalVisible(true);
+                }}
+                activeOpacity={0.7}
+              >
+                <View style={styles.iconCircle}>
+                  <Ionicons
+                    name="person-add-outline"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                </View>
+                <Text style={styles.actionSheetText}>
+                  Request to Add Child of {toTitleCase(member.name)}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {!isLoggedIn && (
+              <TouchableOpacity
+                style={styles.actionSheetOption}
+                onPress={() => {
+                  setIsActionSheetVisible(false);
+                  router.push("/login");
+                }}
+                activeOpacity={0.7}
+              >
+                <View style={styles.iconCircle}>
+                  <Ionicons
+                    name="log-in-outline"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                </View>
+                <Text style={styles.actionSheetText}>
+                  Admin Log In (Edit / Add / Delete)
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </TouchableOpacity>
       </Modal>
@@ -824,14 +1131,26 @@ export default function MemberDetailScreen() {
             style={styles.bottomSheetContainer}
           >
             <View style={styles.bottomSheetHeader}>
-              <Text style={styles.bottomSheetTitle}>Report Incorrect Details</Text>
+              <Text style={styles.bottomSheetTitle}>
+                Report Incorrect Details
+              </Text>
               <TouchableOpacity onPress={() => setIsReportModalVisible(false)}>
-                <Ionicons name="close-circle" size={28} color={Colors.textMuted} />
+                <Ionicons
+                  name="close-circle"
+                  size={28}
+                  color={Colors.textMuted}
+                />
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.bottomSheetContent}>
-              <Text style={styles.reportSubtitle}>Select the details that are incorrect and provide the correct information:</Text>
+            <ScrollView
+              contentContainerStyle={styles.bottomSheetContent}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text style={styles.reportSubtitle}>
+                Select the details that are incorrect and provide the correct
+                information:
+              </Text>
 
               {/* English Name Checkbox */}
               <TouchableOpacity
@@ -844,7 +1163,9 @@ export default function MemberDetailScreen() {
                   size={24}
                   color={reportEnglishName ? Colors.primary : Colors.textMuted}
                 />
-                <Text style={styles.checkboxText}>English Name is incorrect</Text>
+                <Text style={styles.checkboxText}>
+                  English Name is incorrect
+                </Text>
               </TouchableOpacity>
               {reportEnglishName && (
                 <View style={styles.inputGroup}>
@@ -896,7 +1217,9 @@ export default function MemberDetailScreen() {
                   size={24}
                   color={reportDob ? Colors.primary : Colors.textMuted}
                 />
-                <Text style={styles.checkboxText}>Date of Birth is incorrect</Text>
+                <Text style={styles.checkboxText}>
+                  Date of Birth is incorrect
+                </Text>
               </TouchableOpacity>
               {reportDob && (
                 <View style={styles.inputGroup}>
@@ -920,9 +1243,13 @@ export default function MemberDetailScreen() {
                 <Ionicons
                   name={reportProfilePhoto ? "checkbox" : "square-outline"}
                   size={24}
-                  color={reportProfilePhoto ? Colors.primary : Colors.textMuted}
+                  color={
+                    reportProfilePhoto ? Colors.primary : Colors.textMuted
+                  }
                 />
-                <Text style={styles.checkboxText}>Profile Photo is incorrect</Text>
+                <Text style={styles.checkboxText}>
+                  Profile Photo is incorrect
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -940,7 +1267,6 @@ export default function MemberDetailScreen() {
           </KeyboardAvoidingView>
         </View>
       </Modal>
-
     </View>
   );
 }
@@ -955,11 +1281,6 @@ const styles = StyleSheet.create({
   },
 
   // Loading & Error
-  loadingWrap: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
   errorHeader: {
     backgroundColor: Colors.primary,
     padding: 20,
@@ -968,6 +1289,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
+    paddingHorizontal: 24,
   },
   emptyEmoji: {
     fontSize: 48,
@@ -982,6 +1304,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.textMuted,
     marginTop: 4,
+  },
+  retryBtn: {
+    marginTop: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  retryBtnText: {
+    color: Colors.white,
+    fontSize: 14,
+    fontWeight: "700",
   },
 
   // Header
@@ -1033,9 +1370,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.12)",
     alignItems: "center",
     justifyContent: "center",
-  },
-  headerIconBtnDanger: {
-    backgroundColor: "rgba(255,59,48,0.2)",
   },
   headerRightActions: {
     flexDirection: "row",
@@ -1092,6 +1426,8 @@ const styles = StyleSheet.create({
     height: 36,
     borderRadius: 18,
     backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#000",
@@ -1149,7 +1485,6 @@ const styles = StyleSheet.create({
     color: Colors.text,
     letterSpacing: 0.3,
     textAlign: "center",
-
   },
   profileHindiName: {
     fontSize: 18,
@@ -1173,6 +1508,53 @@ const styles = StyleSheet.create({
     color: Colors.primary,
     letterSpacing: 0.5,
   },
+  adminActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 18,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderLight,
+    width: "100%",
+  },
+  adminEditPill: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  adminEditPillText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.primary,
+  },
+  adminDeletePill: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "rgba(211, 47, 47, 0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(211, 47, 47, 0.25)",
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  adminDeletePillMuted: {
+    opacity: 0.55,
+  },
+  adminDeletePillText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.danger,
+  },
 
   // Section Card
   sectionCard: {
@@ -1188,6 +1570,11 @@ const styles = StyleSheet.create({
     elevation: 3,
     borderWidth: 1,
     borderColor: Colors.borderLight,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   sectionHeader: {
     flexDirection: "row",
@@ -1205,42 +1592,26 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     marginLeft: 4,
   },
+  addChildHeaderBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "rgba(232, 168, 56, 0.16)",
+    borderWidth: 1,
+    borderColor: Colors.accent,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  addChildHeaderBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: Colors.primaryDark,
+  },
   sectionDivider: {
     height: 1,
     backgroundColor: Colors.borderLight,
     marginVertical: 14,
-  },
-
-  // Info Rows
-  infoRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 10,
-  },
-  infoIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: "rgba(92, 64, 51, 0.06)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 14,
-  },
-  infoTextWrap: {
-    flex: 1,
-  },
-  infoLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: Colors.textMuted,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginBottom: 2,
-  },
-  infoValue: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: Colors.text,
   },
 
   // Relation Cards
@@ -1299,10 +1670,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 16,
   },
-  emptySectionEmoji: {
-    fontSize: 28,
-    marginBottom: 8,
-  },
   emptySectionText: {
     fontSize: 13,
     fontWeight: "600",
@@ -1330,7 +1697,7 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingHorizontal: 24,
     paddingBottom: Platform.OS === "ios" ? 40 : 24,
-    maxHeight: "80%",
+    maxHeight: "82%",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: -3 },
     shadowOpacity: 0.1,
@@ -1347,6 +1714,11 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "700",
     color: Colors.text,
+  },
+  bottomSheetSubtitle: {
+    fontSize: 12,
+    color: Colors.textMuted,
+    marginTop: 2,
   },
   bottomSheetContent: {
     paddingBottom: 20,
@@ -1437,9 +1809,25 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 14,
   },
+  iconCircleDanger: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "rgba(211, 47, 47, 0.1)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 14,
+  },
   actionSheetText: {
+    flex: 1,
     fontSize: 15,
     color: Colors.text,
+    fontWeight: "600",
+  },
+  actionSheetTextDanger: {
+    flex: 1,
+    fontSize: 15,
+    color: Colors.danger,
     fontWeight: "600",
   },
 

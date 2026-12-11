@@ -30,15 +30,13 @@ export const useRecentProfiles = () => {
     loadRecentProfiles();
   }, [loadRecentProfiles]);
 
-  const addRecentProfile = async (member: PrimaryFamilyDTO) => {
+  const addRecentProfile = useCallback(async (member: PrimaryFamilyDTO) => {
     try {
       const stored = await AsyncStorage.getItem(RECENT_PROFILES_KEY);
       let profiles: RecentProfile[] = stored ? JSON.parse(stored) : [];
 
-      // Remove if already exists to move to top
-      profiles = profiles.filter(p => p.id !== member.id);
+      profiles = profiles.filter((p) => p.id !== member.id);
 
-      // Add to top
       profiles.unshift({
         id: member.id,
         name: member.name,
@@ -47,7 +45,6 @@ export const useRecentProfiles = () => {
         timestamp: Date.now(),
       });
 
-      // Keep only top 4
       if (profiles.length > 4) {
         profiles = profiles.slice(0, 4);
       }
@@ -57,16 +54,36 @@ export const useRecentProfiles = () => {
     } catch (e) {
       console.error('Failed to save recent profile', e);
     }
-  };
+  }, []);
 
-  const clearRecentProfiles = async () => {
+  const removeRecentProfile = useCallback(async (memberId: number) => {
+    try {
+      const stored = await AsyncStorage.getItem(RECENT_PROFILES_KEY);
+      if (!stored) return;
+      const profiles: RecentProfile[] = JSON.parse(stored).filter(
+        (p: RecentProfile) => p.id !== memberId,
+      );
+      await AsyncStorage.setItem(RECENT_PROFILES_KEY, JSON.stringify(profiles));
+      setRecentProfiles(profiles);
+    } catch (e) {
+      console.error('Failed to remove recent profile', e);
+    }
+  }, []);
+
+  const clearRecentProfiles = useCallback(async () => {
     try {
       await AsyncStorage.removeItem(RECENT_PROFILES_KEY);
       setRecentProfiles([]);
     } catch (e) {
       console.error('Failed to clear recent profiles', e);
     }
-  };
+  }, []);
 
-  return { recentProfiles, addRecentProfile, loadRecentProfiles, clearRecentProfiles };
+  return {
+    recentProfiles,
+    addRecentProfile,
+    removeRecentProfile,
+    loadRecentProfiles,
+    clearRecentProfiles,
+  };
 };

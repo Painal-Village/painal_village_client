@@ -120,7 +120,7 @@ export default function SettingsScreen() {
             iconPack: "ionicons" as const,
             label: "Log Out",
             hindiLabel: "लॉग आउट करें",
-            subtitle: `Logged in as ${userSession.name}`,
+            subtitle: `Logged in as ${userSession.name} (${userSession.role || "USER"})`,
             onPress: handleLogout,
             showChevron: false,
           },
